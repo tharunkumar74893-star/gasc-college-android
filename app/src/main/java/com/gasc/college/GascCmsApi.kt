@@ -128,9 +128,10 @@ object GascCmsApi {
     suspend fun sendPasswordReset(email: String): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
             val clean = email.trim().lowercase(Locale.US)
+            val resetPage = "https://tharunkumar74893-star.github.io/gasc-college-management/reset-password.html"
             val payload = JSONObject().put("email", clean).toString()
             val req = Request.Builder()
-                .url("$CMS_URL/auth/v1/recover")
+                .url("$CMS_URL/auth/v1/recover?redirect_to=${enc(resetPage)}")
                 .header("apikey", CMS_KEY)
                 .header("Content-Type", "application/json")
                 .post(payload.toRequestBody(jsonMedia))
