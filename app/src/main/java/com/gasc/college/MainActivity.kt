@@ -4867,7 +4867,7 @@ private fun AdminMasterCmsTab(session: AuthSession, profile: Profile) {
                             OutlinedButton(
                                 onClick = {
                                     scope.launch {
-                                        GascCmsApi.deleteDepartment(session.accessToken, d.id)
+                                        GascCmsApi.deleteDepartment(session.accessToken, d.id.toString())
                                             .onSuccess { msg = "${d.departmentName} deleted."; isErr = false; loadAll() }
                                             .onFailure { msg = it.message; isErr = true }
                                     }
