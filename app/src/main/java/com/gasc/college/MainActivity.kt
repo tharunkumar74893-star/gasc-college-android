@@ -3109,6 +3109,41 @@ private fun StatCard(label: String, value: String, modifier: Modifier = Modifier
     }
 }
 
+private fun parseAttendanceMinutes(hhmm: String): Int? {
+    val match = Regex("^([01]?\\d|2[0-3]):([0-5]\\d)$").matchEntire(hhmm.trim())
+        ?: return null
+    return match.groupValues[1].toInt() * 60 + match.groupValues[2].toInt()
+}
+
+private fun isValidAttendanceWindowFormat(startTime: String, endTime: String): Boolean {
+    return parseAttendanceMinutes(startTime) != null && parseAttendanceMinutes(endTime) != null
+}
+
+private fun currentIstMinutes(): Int {
+    val cal = java.util.Calendar.getInstance(java.util.TimeZone.getTimeZone("Asia/Kolkata"))
+    return cal.get(java.util.Calendar.HOUR_OF_DAY) * 60 + cal.get(java.util.Calendar.MINUTE)
+}
+
+private fun formatIstTime(minutesOfDay: Int): String {
+    val h = (minutesOfDay / 60) % 24
+    val m = minutesOfDay % 60
+    return String.format(Locale.US, "%02d:%02d", h, m)
+}
+
+private fun isInsideAttendanceWindow(
+    startTime: String,
+    endTime: String,
+    nowMin: Int = currentIstMinutes()
+): Boolean {
+    val startMin = parseAttendanceMinutes(startTime) ?: return false
+    val endMin = parseAttendanceMinutes(endTime) ?: return false
+    return if (startMin <= endMin) {
+        nowMin in startMin..endMin
+    } else {
+        nowMin >= startMin || nowMin <= endMin
+    }
+}
+
 @Composable
 private fun StudentAttendanceTab(
     session: AuthSession,
@@ -3122,6 +3157,11 @@ private fun StudentAttendanceTab(
     var statusIsErr by remember { mutableStateOf(false) }
 
     var attSettings by remember { mutableStateOf(AttendanceSettings()) }
+    var settingsLoaded by remember { mutableStateOf(false) }
+    var settingsErr by remember { mutableStateOf<String?>(null) }
+    var checkingWindow by remember { mutableStateOf(false) }
+    var nowIstMin by remember { mutableStateOf(currentIstMinutes()) }
+
     var faceRows by remember { mutableStateOf<List<FaceAttendanceRow>>(emptyList()) }
     var faceErr by remember { mutableStateOf<String?>(null) }
     var sessionRows by remember { mutableStateOf<List<AttendanceRecordRow>>(emptyList()) }
@@ -3130,7 +3170,16 @@ private fun StudentAttendanceTab(
 
     suspend fun reload() {
         loading = true
-        GascCmsApi.fetchAttendanceSettings(session.accessToken).onSuccess { attSettings = it }
+        nowIstMin = currentIstMinutes()
+        GascCmsApi.fetchAttendanceSettings(session.accessToken)
+            .onSuccess {
+                attSettings = it
+                settingsLoaded = true
+                settingsErr = null
+            }
+            .onFailure {
+                settingsErr = it.message ?: "Attendance time load aagala."
+            }
         SupabaseApi.fetchStudentFaceAttendance(session.accessToken, profile.id)
             .onSuccess { faceRows = it; faceErr = null }
             .onFailure { faceErr = it.message }
@@ -3141,6 +3190,14 @@ private fun StudentAttendanceTab(
     }
 
     LaunchedEffect(profile.id) { reload() }
+
+    // ஒவ்வொரு 15 விநாடிக்கும் IST நேரத்தைப் புதுப்பிக்கும்
+    LaunchedEffect(Unit) {
+        while (true) {
+            nowIstMin = currentIstMinutes()
+            kotlinx.coroutines.delay(15_000L)
+        }
+    }
 
     Column(
         modifier = Modifier
@@ -3165,17 +3222,120 @@ private fun StudentAttendanceTab(
                     Text("Face enrolled (128D verified)", color = GascSuccess, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
                 }
                 Spacer(modifier = Modifier.height(10.dp))
-                Button(
-                    onClick = { showVerifyDialog = true },
-                    shape = RoundedCornerShape(12.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = GascGreen),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(48.dp)
-                ) {
-                    Icon(Icons.Default.Face, contentDescription = null)
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text("Verify Face & Mark PRESENT", fontWeight = FontWeight.Bold)
+
+                if (!settingsLoaded) {
+                    if (settingsErr != null) {
+                        Text(
+                            "Attendance நேரம் load ஆகவில்லை: $settingsErr",
+                            fontSize = 12.sp,
+                            color = GascError
+                        )
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Button(
+                            onClick = { scope.launch { reload() } },
+                            shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = GascGreenDark),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                        ) {
+                            Text("Retry Time Check", fontWeight = FontWeight.Bold)
+                        }
+                    } else {
+                        Button(
+                            onClick = {},
+                            enabled = false,
+                            shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = GascGreen,
+                                disabledContainerColor = Color(0xFFE2E8F0),
+                                disabledContentColor = GascMuted
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                        ) {
+                            Text("Checking Window Time...", fontWeight = FontWeight.Bold)
+                        }
+                    }
+                } else {
+                    val validWindow = isValidAttendanceWindowFormat(attSettings.startTime, attSettings.endTime)
+                    val isInWindow = validWindow && isInsideAttendanceWindow(
+                        attSettings.startTime,
+                        attSettings.endTime,
+                        nowIstMin
+                    )
+
+                    if (!validWindow) {
+                        Text(
+                            "Admin attendance time format தவறாக உள்ளது (${attSettings.startTime} – ${attSettings.endTime}). Admin-ஐத் தொடர்பு கொள்ளவும்.",
+                            fontSize = 12.sp,
+                            color = GascError
+                        )
+                        Spacer(modifier = Modifier.height(8.dp))
+                    } else if (!isInWindow) {
+                        Text(
+                            "Attendance நேரம் மூடப்பட்டுள்ளது. திறக்கும் நேரம்: ${attSettings.startTime} – ${attSettings.endTime} IST (இப்போது: ${formatIstTime(nowIstMin)} IST).",
+                            fontSize = 12.sp,
+                            color = GascError,
+                            fontWeight = FontWeight.Medium
+                        )
+                        Spacer(modifier = Modifier.height(8.dp))
+                    }
+
+                    Button(
+                        onClick = {
+                            if (checkingWindow) return@Button
+                            scope.launch {
+                                checkingWindow = true
+                                statusMsg = null
+                                val latestRes = GascCmsApi.fetchAttendanceSettings(session.accessToken)
+                                val latest = latestRes.getOrNull()
+                                if (latest == null) {
+                                    statusMsg = latestRes.exceptionOrNull()?.message ?: "Attendance time சரிபார்க்க முடியவில்லை."
+                                    statusIsErr = true
+                                } else {
+                                    attSettings = latest
+                                    settingsLoaded = true
+                                    settingsErr = null
+                                    val liveNow = currentIstMinutes()
+                                    nowIstMin = liveNow
+                                    if (!isValidAttendanceWindowFormat(latest.startTime, latest.endTime)) {
+                                        statusMsg = "Admin attendance time format தவறாக உள்ளது (${latest.startTime} – ${latest.endTime})."
+                                        statusIsErr = true
+                                    } else if (isInsideAttendanceWindow(latest.startTime, latest.endTime, liveNow)) {
+                                        showVerifyDialog = true
+                                    } else {
+                                        statusMsg = "Attendance நேரம் மூடப்பட்டுள்ளது. அனுமதிக்கப்பட்ட நேரம்: ${latest.startTime} – ${latest.endTime} IST (இப்போது: ${formatIstTime(liveNow)} IST)."
+                                        statusIsErr = true
+                                    }
+                                }
+                                checkingWindow = false
+                            }
+                        },
+                        enabled = isInWindow && !checkingWindow,
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = GascGreen,
+                            disabledContainerColor = Color(0xFFE2E8F0),
+                            disabledContentColor = GascMuted
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                    ) {
+                        Icon(Icons.Default.Face, contentDescription = null)
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = when {
+                                checkingWindow -> "Checking Window..."
+                                !validWindow -> "Invalid Window Time"
+                                !isInWindow -> "Opens ${attSettings.startTime} – ${attSettings.endTime} IST"
+                                else -> "Verify Face & Mark PRESENT"
+                            },
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
                 }
             } else {
                 Text(
@@ -3328,16 +3488,35 @@ private fun StudentAttendanceTab(
             onVerified = { dist ->
                 showVerifyDialog = false
                 scope.launch {
-                    SupabaseApi.markFaceAttendance(session.accessToken, dist)
-                        .onSuccess {
-                            statusMsg = "Face verified (distance: $dist). Attendance PRESENT mark aayiduchu!"
-                            statusIsErr = false
-                            reload()
-                        }
-                        .onFailure {
-                            statusMsg = it.message
+                    val latestRes = GascCmsApi.fetchAttendanceSettings(session.accessToken)
+                    val latest = latestRes.getOrNull()
+                    if (latest == null) {
+                        statusMsg = latestRes.exceptionOrNull()?.message ?: "Attendance time சரிபார்க்க முடியவில்லை."
+                        statusIsErr = true
+                    } else {
+                        attSettings = latest
+                        settingsLoaded = true
+                        settingsErr = null
+                        val liveNow = currentIstMinutes()
+                        nowIstMin = liveNow
+                        if (!isValidAttendanceWindowFormat(latest.startTime, latest.endTime) ||
+                            !isInsideAttendanceWindow(latest.startTime, latest.endTime, liveNow)
+                        ) {
+                            statusMsg = "Attendance நேரம் மூடப்பட்டுள்ளது (${latest.startTime} – ${latest.endTime} IST). இந்தப் பதிவு சேமிக்கப்படவில்லை."
                             statusIsErr = true
+                        } else {
+                            SupabaseApi.markFaceAttendance(session.accessToken, dist)
+                                .onSuccess {
+                                    statusMsg = "Face verified (distance: $dist). Attendance PRESENT mark aayiduchu!"
+                                    statusIsErr = false
+                                    reload()
+                                }
+                                .onFailure {
+                                    statusMsg = it.message
+                                    statusIsErr = true
+                                }
                         }
+                    }
                 }
             }
         )
