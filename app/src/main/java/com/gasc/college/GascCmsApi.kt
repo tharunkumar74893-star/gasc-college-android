@@ -597,7 +597,7 @@ object GascCmsApi {
         withContext(Dispatchers.IO) {
             runCatching {
                 val req = authHeaders(Request.Builder(), token)
-                    .url("$CMS_URL/rest/v1/timetable_entries?select=id,department,semester,section,day_of_week,period_label,start_time,end_time,subject,faculty_name,room&order=day_of_week.asc,period_num.asc")
+                    .url("$CMS_URL/rest/v1/timetable_entries?select=id,department,semester,section,day_of_week,period_label,start_time,end_time,subject,faculty_name,room&order=day_of_week.asc,start_time.asc")
                     .get()
                     .build()
                 client.newCall(req).execute().use { res ->
